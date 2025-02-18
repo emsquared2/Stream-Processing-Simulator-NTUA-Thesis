@@ -88,12 +88,36 @@ class WorkerState(BaseState):
         # TODO: Refactor max_step definition
         max_step = step + self.window_size + 3 * self.slide
 
-        processed_keys, (processed_keys_count, step_cycles, overdue_keys) = self.process_full_windows(terminal)
+        processed_keys, (processed_keys_count, step_cycles, overdue_keys) = (
+            self.process_full_windows(terminal)
+        )
 
         # Update total cycles used in current step
         self.step_cycles = step_cycles
 
-        message = f"Step {self.current_step} - Processed {processed_keys_count} keys using {step_cycles} cycles - Node load {(step_cycles*100)/self.throughput}%"
+        # Calculate remaining cycles for preprocessing
+        remaining_cycles = self.throughput - self.step_cycles
+
+        preprocessed_cycles = 0
+        preprocessed_keys = 0
+
+        # Preprocess windows if there are remaining cycles
+        if remaining_cycles > 0:
+            preprocessed_keys, preprocessed_cycles = self.preprocess_windows(
+                remaining_cycles
+            )
+            self.step_cycles += preprocessed_cycles
+
+        preproc_msg = (
+            f"Preprocessed {preprocessed_keys} keys using {preprocessed_cycles} cycles"
+        )
+
+        proc_msg = f"Step {self.current_step} - Processed {processed_keys_count} keys using {step_cycles} cycles - Node load {(self.step_cycles*100)/self.throughput}%"
+
+        if preprocessed_keys == 0:
+            message = proc_msg
+        else:
+            message = f"{preproc_msg} - {proc_msg}"
 
         if overdue_keys:
             message += f" - Overdue keys: {overdue_keys}"
@@ -141,13 +165,13 @@ class WorkerState(BaseState):
         # start_step = max((self.current_step // self.slide) * self.slide - self.slide, 0)
         start_step = (self.current_step // self.slide) * self.slide
 
-        while(start_step - self.slide + self.window_size > self.current_step):
+        while start_step - self.slide + self.window_size > self.current_step:
             start_step -= self.slide
 
         start_step = max(start_step, 0)
 
         # Create any new windows needed based on side and start_step
-        while(0 <= step - start_step < self.window_size):
+        while 0 <= step - start_step < self.window_size:
             if start_step not in self.windows:
                 self.windows[start_step] = Window(
                     start_step, self.window_size, self.slide
@@ -190,6 +214,55 @@ class WorkerState(BaseState):
 
         return emitted_keys, (processed_keys, step_cycles, overdue_keys)
 
+    def preprocess_windows(self, remaining_cycles: int) -> tuple[int, int]:
+        """
+        Preprocesses windows that are not yet full but have keys, using remaining cycles.
+        This helps avoid idle cycles and reduces future processing load.
+
+        Args:
+            remaining_cycles (int): The number of cycles remaining in the current step
+                                after processing full windows.
+
+        Returns:
+            tuple[int, int]: Total preprocessed keys and used cycles
+        """
+        if remaining_cycles <= 0:
+            return 0, 0
+
+        preprocessed_keys = 0
+        cycles_used = 0
+
+        # Process windows that are not yet full or processable, starting from the oldest
+        for window in sorted(self.windows.values(), key=lambda w: w.start_step):
+            if not window.is_processable(self.current_step) and window.keys:
+
+                # Preprocess the window
+                keys_processed, window_cycles_used, processed_key_count = (
+                    window.preprocess(remaining_cycles, self.operation)
+                )
+
+                if keys_processed > 0:
+                    # Update metrics
+                    preprocessed_keys += keys_processed
+                    cycles_used += window_cycles_used
+                    remaining_cycles -= window_cycles_used
+
+                    log_default_info(
+                        self.default_logger,
+                        f"Node {self.node_id} preprocessed {keys_processed} keys from window {window.start_step}, "
+                        f"kept {len(processed_key_count)} distinct keys, used {window_cycles_used} cycles",
+                    )
+
+                # If no cycles remain, stop preprocessing
+                if remaining_cycles <= 0:
+                    break
+
+        # Update the total metrics
+        self.total_cycles += cycles_used
+        self.total_processed += preprocessed_keys
+
+        return preprocessed_keys, cycles_used
+
     def remove_expired_windows(self) -> None:
         """
         Removes windows that have expired based on the current step.
@@ -223,7 +296,7 @@ class WorkerState(BaseState):
 
         for key, start_step, max_step in self.received_keys:
             if self.current_step <= max_step:
-                updated_received_keys.append((key, start_step, max_step))       
+                updated_received_keys.append((key, start_step, max_step))
 
         self.received_keys = updated_received_keys
 
