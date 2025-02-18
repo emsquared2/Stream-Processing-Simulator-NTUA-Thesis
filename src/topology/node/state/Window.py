@@ -73,6 +73,56 @@ class Window:
 
         return processed_keys, cycles, processed_key_count
 
+    def preprocess(
+        self, remaining_cycles: int, operation
+    ) -> tuple[int, int, dict[str, int]]:
+        """
+        Preprocesses keys in the window using the given remaining cycles.
+
+        Args:
+            remaining_cycles (int): Maximum remaining computational cycles to use.
+            operation: The operation object to calculate computational cycles.
+
+        Returns:
+            tuple[int, int, dict[str, int]]: Number of keys processed, cycles used, and the count of processed keys.
+        """
+        if not self.keys or remaining_cycles <= 0:
+            return 0, 0, {}
+
+        processed_key_count = {}
+        keys_to_process = 0
+        cycles_used = 0
+
+        # Try to process keys one by one
+        for key in self.keys:
+            # Update processed_key_count for this key
+            processed_key_count[key] = processed_key_count.get(key, 0) + 1
+
+            # Calculate cycles required with this additional key
+            cycles = self.compute_cost(processed_key_count, operation)
+
+            # Check if we have enough remaining cycles
+            if cycles > remaining_cycles:
+                # Revert the increment if we exceed remaining cycles
+                processed_key_count[key] -= 1
+                if processed_key_count[key] == 0:
+                    del processed_key_count[key]
+                break
+
+            # This key can be processed
+            keys_to_process += 1
+            cycles_used = cycles
+
+        if keys_to_process > 0:
+            # Remove the preprocessed keys from the window
+            self.keys = self.keys[keys_to_process:]
+
+            # Keep one instance of each distinct key
+            for key in processed_key_count:
+                self.keys.append(key)
+
+        return keys_to_process, cycles_used, processed_key_count
+
     def compute_cost(self, processed_key_count: dict[str, int], operation) -> int:
         """
         Computes the total cycles required for the current processed_key_count.
