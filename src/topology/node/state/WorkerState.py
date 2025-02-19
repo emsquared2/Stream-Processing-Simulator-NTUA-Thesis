@@ -88,12 +88,12 @@ class WorkerState(BaseState):
         # TODO: Refactor max_step definition
         max_step = step + self.window_size + 3 * self.slide
 
-        processed_keys, (processed_keys_count, step_cycles, overdue_keys) = (
+        processed_keys, (processed_keys_count, processing_cycles, overdue_keys) = (
             self.process_full_windows(terminal)
         )
 
         # Update total cycles used in current step
-        self.step_cycles = step_cycles
+        self.step_cycles += processing_cycles
 
         # Calculate remaining cycles for preprocessing
         remaining_cycles = self.throughput - self.step_cycles
@@ -113,7 +113,7 @@ class WorkerState(BaseState):
         preproc_msg = (
             f"Pre-processed {preprocessed_keys} keys using {preprocessed_cycles} cycles"
         )
-        proc_msg = f"Processed {processed_keys_count} keys using {step_cycles} cycles - Node load {(self.step_cycles*100)/self.throughput}%"
+        proc_msg = f"Processed {processed_keys_count} keys using {processing_cycles} cycles - Node load {(self.step_cycles*100)/self.throughput}%"
 
         if preprocessed_keys == 0:
             message = f"{step_msg} - {proc_msg}"
@@ -197,15 +197,16 @@ class WorkerState(BaseState):
                         the next stage from each full window.
         """
         emitted_keys = []
-        step_cycles = self.step_cycles
+        processing_cycles = 0
         processed_keys = 0
         overdue_keys = 0
 
         for start_step, window in list(self.windows.items()):
             if window.is_processable(self.current_step):
-                step_cycles, win_processed_keys, win_overdue_keys, window_keys = (
-                    self.process_window(window, terminal, step_cycles)
+                current_cycles, win_processed_keys, win_overdue_keys, window_keys = (
+                    self.process_window(window, terminal, self.step_cycles)
                 )
+                processing_cycles += current_cycles - self.step_cycles
                 processed_keys += win_processed_keys
                 overdue_keys += win_overdue_keys
                 if len(window.keys) == 0:
@@ -213,7 +214,7 @@ class WorkerState(BaseState):
                     del self.windows[start_step]
                 emitted_keys.append((start_step, window_keys))
 
-        return emitted_keys, (processed_keys, step_cycles, overdue_keys)
+        return emitted_keys, (processed_keys, processing_cycles, overdue_keys)
 
     def preprocess_windows(self, remaining_cycles: int) -> tuple[int, int]:
         """
