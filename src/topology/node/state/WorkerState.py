@@ -113,7 +113,7 @@ class WorkerState(BaseState):
         preproc_msg = (
             f"Pre-processed {preprocessed_keys} keys using {preprocessed_cycles} cycles"
         )
-        proc_msg = f"Processed {processed_keys_count} keys using {processing_cycles} cycles - Node load {(self.step_cycles*100)/self.throughput}%"
+        proc_msg = f"Processed {processed_keys_count} keys using {processing_cycles} cycles - Node load {(processing_cycles*100)/self.throughput}% - Node utilization {(self.step_cycles*100)/self.throughput}%"
 
         if preprocessed_keys == 0:
             message = f"{step_msg} - {proc_msg}"
