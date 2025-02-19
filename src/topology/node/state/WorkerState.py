@@ -98,6 +98,7 @@ class WorkerState(BaseState):
         # Calculate remaining cycles for preprocessing
         remaining_cycles = self.throughput - self.step_cycles
 
+        # Initialize pre-processing metrics
         preprocessed_cycles = 0
         preprocessed_keys = 0
 
@@ -108,16 +109,16 @@ class WorkerState(BaseState):
             )
             self.step_cycles += preprocessed_cycles
 
+        step_msg = f"Step {self.current_step}"
         preproc_msg = (
-            f"Preprocessed {preprocessed_keys} keys using {preprocessed_cycles} cycles"
+            f"Pre-processed {preprocessed_keys} keys using {preprocessed_cycles} cycles"
         )
-
-        proc_msg = f"Step {self.current_step} - Processed {processed_keys_count} keys using {step_cycles} cycles - Node load {(self.step_cycles*100)/self.throughput}%"
+        proc_msg = f"Processed {processed_keys_count} keys using {step_cycles} cycles - Node load {(self.step_cycles*100)/self.throughput}%"
 
         if preprocessed_keys == 0:
-            message = proc_msg
+            message = f"{step_msg} - {proc_msg}"
         else:
-            message = f"{preproc_msg} - {proc_msg}"
+            message = f"{step_msg} - {preproc_msg} - {proc_msg}"
 
         if overdue_keys:
             message += f" - Overdue keys: {overdue_keys}"
