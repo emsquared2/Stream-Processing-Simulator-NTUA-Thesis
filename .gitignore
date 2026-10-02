@@ -167,3 +167,6 @@ input/
 
 #figures
 figures/
+
+#.vscode
+.vscode
