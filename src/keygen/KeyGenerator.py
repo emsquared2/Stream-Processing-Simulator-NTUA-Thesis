@@ -15,32 +15,45 @@ from .distributions.zipf import ZipfDistribution
 class KeyGenerator:
     def __init__(self, config):
         """
-        Initializes the KeyGenerator with the keygen configuration.
+        Initialize the KeyGenerator from the supplied configuration.
 
         Args:
-            config (dict): The configuration dictionary for the key generator.
+            config (dict): Simulation and key-generation configuration. Expected
+                fields include:
+                - streams (int): Number of independent streams to generate.
+                - steps (int): Number of steps in each stream.
+                - number_of_keys (int): Number of distinct keys available.
+                - arrival_rate (int): Requested number of records generated per step.
+                - arrival_rate_ot (number, optional): Percentage change applied to
+                  the arrival rate after each step. If omitted or false, no trend
+                  adjustment is applied.
+                - spike_probability (number): Probability, expressed as a percentage,
+                  of applying an arrival-rate spike at a step.
+                - spike_magnitude (number): Maximum absolute percentage change for
+                  a spike; the actual change is sampled uniformly from the
+                  negative to positive magnitude.
+                - distribution (dict): Distribution settings:
+                    - type (str): One of "normal", "uniform", "poisson", or "zipf".
+                    - mean (number): Mean parameter for the normal distribution.
+                    - stddev (number): Standard deviation for the normal distribution.
+                    - lambda (number): Rate parameter for the Poisson distribution.
+                    - alpha (number): Exponent parameter for the Zipf distribution.
 
         Attributes:
-            config (json): The json configuration of the simulation.
-                "streams" (int): Number of discrete streams to generate.
-                "steps" (int): Number of simulation steps.
-                "number_of_keys" (int): Number of keys to use in the distribution.
-                "arrival_rate" (int): Number of keys per step.
-                "arrivale_rate_ot" (int): The percentage increase / decrease of arrival_rate 
-                                          within each simulation step.
-                "spike_probability" (int): The probability of encountering a spike on a 
-                                           key generation step.
-                "spike_magnitude (int): The maximum spike magnitude. The spike gets a value 
-                                        based on a uniform distribution of (-spike_magnitude, spike_magnitude)
-                "distribution" (dict): Distribution configuration, including:
-                    "type" (str): Type of distribution, either "normal" or "uniform".
-                    "mean" (float): Mean for normal distribution (required if type is "normal").
-                    "stddev" (float): Standard deviation for normal distribution (required if type is "normal").
-            output_file (str): Path to the output file where the stream will be written
-            distribution (class): The distribution class oject which generates keys based on
-                                  the distribution the keys are following in this step.
-            extra_dir (str): Path to the logs dir
-            key_logger (class): The logger that logs information regarding key generation.
+            config (dict): The original configuration.
+            streams (int): Number of independent streams.
+            steps (int): Number of steps per stream.
+            num_keys (int): Number of distinct keys.
+            arrival_rate (int): Current number of records requested per step.
+            initial_arrival_rate (int): Initial arrival rate, used as a lower bound
+                when a spike is applied.
+            arrival_rate_ot (number or None): Optional arrival-rate trend setting.
+            spike_probability (number): Probability of applying a spike, in percent.
+            spike_magnitude (number): Maximum absolute spike size, in percent.
+            dist_type (str): Name of the configured distribution.
+            distribution: Distribution object used to generate records.
+            extra_dir (str): Directory used for additional logs.
+            key_logger: Logger used to record per-step key statistics.
         """
 
         # Validate the keygen configuration before proceeding
@@ -67,26 +80,37 @@ class KeyGenerator:
 
     def _init_distribution(self):
         """
-        Initializes the key distribution based on distribution type.
+        Create the configured distribution object.
+
+        Each distribution receives the available integer values as strings;
+        the generated values are later mapped to keys according to their
+        frequency in the current step.
 
         Returns:
-        - Distribution: An instance of the specified distribution type.
+            An instance of the configured distribution class.
 
         Raises:
-        - ValueError: If the distribution type is not supproted.
+            ValueError: If the configured distribution type is unsupported.
         """
         if self.dist_type == "normal":
+            # Normal: values are sampled around the configured mean, with the
+            # configured standard deviation controlling their spread.
             mean = self.config["distribution"]["mean"]
             stddev = self.config["distribution"]["stddev"]
             return NormalDistribution(
                 self.create_key_array(self.num_keys), mean, stddev
             )
         elif self.dist_type == "uniform":
+            # Uniform: each available value is selected with equal probability.
             return UniformDistribution(self.create_key_array(self.num_keys))
         elif self.dist_type == "poisson":
+            # Poisson: lambda is the rate/expected count parameter used by the
+            # distribution implementation.
             lam = self.config["distribution"]["lambda"]
             return PoissonDistribution(self.create_key_array(self.num_keys), lam)
         elif self.dist_type == "zipf":
+            # Zipf: alpha controls how strongly probability is concentrated
+            # toward the most frequent (lower-ranked) values.
             alpha = self.config["distribution"]["alpha"]
             return ZipfDistribution(self.create_key_array(self.num_keys), alpha)
         else:
@@ -94,20 +118,19 @@ class KeyGenerator:
 
     def create_key_array(self, length, key=False):
         """
-        Creates an array of keys or integers based on the provided length and key flag.
+        Create a list of key names or numeric labels.
 
         Args:
-            length (int): The length of the array to be created.
-            key (bool): If True, the array will contain keys in the format 'key0', 'key1', etc.
-                        If False, the array will contain integers as strings, i.e., '0', '1', etc.
+            length (int): Number of elements to create.
+            key (bool): If True, create labels such as "key0", "key1", etc.
+                Otherwise, create string labels such as "0", "1", etc.
 
         Returns:
-            list: A list containing the generated keys or integers.
+            list[str]: The generated labels.
 
-        Example:
+        Examples:
             >>> create_key_array(3, key=True)
             ['key0', 'key1', 'key2']
-
             >>> create_key_array(3, key=False)
             ['0', '1', '2']
         """
@@ -116,24 +139,23 @@ class KeyGenerator:
 
     def adjust_or_create_key_dist(self, key_array, swap):
         """
-        Creates or adjusts the key distribution based on swap flag.
-        Used to change the key hierarchy from step to step.
-        On the initialization we choose arbitrarily a key frequency hierarchy (shuffle).
-        On the next steps each key can change its hierarchical position by at max of 1 position.
+        Create or update the ordering of keys by their intended frequency.
+
+        On the initial step, the keys are shuffled to choose a starting order.
+        On subsequent steps, adjacent keys may be swapped, allowing the frequency
+        ranking to evolve gradually rather than being reshuffled completely.
 
         Args:
-            key_array (list): List of keys to be adjusted or shuffled.
-            swap (bool): Flag indicating whether to adjust (True) or create | shuffle (False) the key distribution.
+            key_array (list[str]): Keys ordered from highest to lowest intended
+                frequency.
+            swap (bool): If False, shuffle the list to create an initial ordering.
+                If True, make a gradual update by attempting adjacent swaps.
 
         Returns:
-            list: The adjusted or newly created key array frequency hierarchy.
+            list[str]: The shuffled or updated key ordering.
 
-        Example:
-            >>> adjust_or_create_key_dist(['key0', 'key1', 'key2', 'key3'], True)
-            ['key0', 'key2', 'key1', 'key3']  # Example output, actual output may vary
-
-            >>> adjust_or_create_key_dist(['key0', 'key1', 'key2', 'key3'], False)
-            ['key2', 'key0', 'key3', 'key1']  # Example output, actual output may vary
+        Note:
+            The input list is modified in place and also returned.
         """
         if swap:
             n = len(key_array)
@@ -162,30 +184,30 @@ class KeyGenerator:
 
     def replace_step_with_keys(self, step, keys):
         """
-        Replaces each element in the input list (step) with a corresponding key based on frequency.
+        Map generated values to key names while preserving their frequencies.
 
-        The function first calculates the frequency of each element in the input list.
-        It then sorts the elements by their frequency in descending order.
-        Each element is then mapped to a key from the provided `keys` list based on this frequency order.
+        Values are ranked by their observed frequency (most common first), then
+        mapped to keys in the supplied order. Consequently, the first key is
+        assigned to the most frequent value, the second key to the next most
+        frequent value, and so on.
 
         Args:
-            step (list): List of elements where each element is to be replaced based on its frequency.
-            keys (list): List of keys to replace the elements in `step`. The length of `keys` should be
-                        at least as long as the number of unique elements in `step`.
+            step (list): Generated values for one simulation step.
+            keys (list[str]): Key names ordered by intended frequency. There
+                must be at least as many keys as distinct values in ``step``.
 
         Returns:
-            list: A new list where each element in `step` is replaced with a corresponding key from `keys`.
+            list[str]: A new list in which each generated value is replaced
+            by its mapped key.
 
         Example:
             >>> replace_step_with_keys(['a', 'b', 'a', 'c', 'a', 'b'], ['key0', 'key1', 'key2'])
             ['key0', 'key1', 'key0', 'key2', 'key0', 'key1']
             # Here 'a' is replaced by 'key0', 'b' by 'key1', and 'c' by 'key2'.
-            # As we can see the frequency order is kept intact after the map function.
 
-        Notes:
-            - Function is used to transform the original records distribution to a key distribution.
-            - Originally we created an integer distribution which we map the keys based on the frequency
-              order as is specified from the adjust_or_create_key_dist function.
+        Note:
+            This maps distribution output onto the simulation's key names;
+            it does not change the number of occurrences of each value.
         """
         freq = Counter(step)
         sorted_values = [item for item, _ in freq.most_common()]
@@ -194,17 +216,21 @@ class KeyGenerator:
         return [value_to_key[value] for value in step]
 
     def generate_step(self, key_dist):
-        """Generates a step in the key distribution in the stream simulation
+        """Generate one step of the key stream.
+
+        A possible spike first adjusts the arrival rate. The configured
+        distribution then generates values, which are mapped to key names
+        according to ``key_dist``.
 
         Args:
-            key_dist (list): The list represents the frequency order of the keys in this step
-                             that we want to simulate.
-
+            key_dist (list[str]): Keys ordered from highest to lowest intended
+                frequency for this step.
 
         Returns:
-            list: The list of keys that were created in this step.
+            list[str]: Generated key names for this step.
         """
-        # Adjust arrival rate based on spike probability and magnitude
+        # With the configured probability, apply a random percentage spike
+        # to the current arrival rate. The initial rate is used as a lower bound.
         if random.uniform(0, 100) < self.spike_probability:
             change = random.uniform(-self.spike_magnitude, self.spike_magnitude)
             self.arrival_rate = max(
@@ -218,6 +244,8 @@ class KeyGenerator:
         # print(keys)
 
         if self.arrival_rate_ot:
+            # Apply the configured per-step arrival-rate trend after generating
+            # this step. (The current expression is preserved as implemented.)
             self.arrival_rate += math.ceil(
                 self.arrival_rate * (1 + self.arrival_rate_ot) / 100
             )
@@ -225,22 +253,26 @@ class KeyGenerator:
         return keys
 
     def generate_stream(self, output_file):
-        """Generates a key stream for the simulation. Runs the helper function generate_step
-        for each step generation.
+        """Generate and write one complete key stream.
+
+        The key ordering is initialized by shuffling and then updated between
+        steps. Each step is generated independently using ``generate_step``;
+        per-key counts are logged before the step is appended to the output.
+
+        Args:
+            output_file (str): Destination file for this stream.
         """
         stream = []
-        # TODO: Further functionalities can be added here on the following topics:
-        #           - Add more variations on how the key distribution changes in between steps
-        #           - Add variation in arrival rate
-
-        # key_dist originally contains the keys present in this simulation (e.g. ['key0' 'key1' 'key2]).
+        # Potential extensions:
+        # - Add alternative models for how key-frequency rankings evolve over time.
+        # - Add further arrival-rate patterns beyond the current spike and trend.
+        #
+        # The key list is maintained in descending intended-frequency order.
         key_dist = self.create_key_array(self.num_keys, True)
         for i in range(self.config["steps"]):
-            # key_dist now contains the frequency order that we wish the keys to follow in this step.
-            # More on how this is handled in the description of the adjust_or_create_key_dist function.
-            key_dist = self.adjust_or_create_key_dist(key_dist, i)
+            # Shuffle the initial ordering at step 0; gradually update it afterward.
+            key_dist = self.adjust_or_create_key_dist(key_dist, i != 0)
 
-            # print(f"Key dist: {key_dist}")
             step = self.generate_step(key_dist)
             sorted_key_count = dict(sorted(Counter(step).items()))
             log_key_statistics(self.key_logger, sorted_key_count, i)
@@ -248,33 +280,19 @@ class KeyGenerator:
         write_output(stream, output_file)
 
     def generate_input(self, output_file):
-        """Generates the input used in the simulator code.
-           Creates multiple streams each saved in a different file for
-           each discrete stream simulation.
+        """Generate all configured streams and write each to a separate file.
 
         Args:
-            output_file (str): Path to the output file where the stream will be written
-
-        Raises:
-            This should never be reached.
-            SystemExit: If the configuration is invalid or an unsupported distribution type is specified.
-
+            output_file (str): Base output path. A zero-based stream index is
+                inserted before the file extension (for example,
+                ``stream_output0.txt``).
 
         Example:
-            Given a config dictionary:
-            {
-                "streams": 3,
-                "steps": 10,
-                "number_of_keys": 3,
-                "arrival rate": 10,
-                "distribution": {
-                    "type": "uniform"
-                }
-            }
-            and an output_file path "stream_output.txt",
-            the function will create files "stream_output0.txt", "stream_output1.txt", "stream_output2.txt",
-            each containing a stream of generated keys based on the uniform distribution.
-
+            With ``streams`` set to 3 and ``output_file`` set to
+            ``stream_output.txt``, this method writes
+            ``stream_output0.txt``, ``stream_output1.txt``, and
+            ``stream_output2.txt``. Each file contains the configured number
+            of steps generated with the selected distribution.
         """
         for i in range(self.config["streams"]):
             name, extension = os.path.splitext(output_file)
